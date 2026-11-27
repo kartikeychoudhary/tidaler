@@ -82,6 +82,9 @@ If you would like to use the GUI version as a binary, have a look at the
 For sustained queues, `tidaler worker --role lookup` and `tidaler worker --role download`
 keep separate authenticated sessions alive across jobs. Sargam detects this automatically.
 The workers share API pacing and cooldowns; see [sustained sessions](docs/local-release.md#sustained-sessions-018isrc4).
+The download worker also takes a track ID without an ISRC, or any TIDAL link `tidaler dl` accepts
+(track, video, album, playlist, mix, artist), in the same signed-in session; see
+[track IDs and links](docs/local-release.md#track-ids-without-an-isrc-and-tidal-links-018isrc6).
 
 For queues, `tidaler isrc-batch CODE1 CODE2 ...` resolves codes in batches of 20 with one
 login and caches successful matches by account, country, and requested quality. Use

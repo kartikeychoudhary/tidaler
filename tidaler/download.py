@@ -1571,6 +1571,7 @@ class Download:
         quality_audio: Quality | None = None,
         quality_video: QualityVideo | None = None,
         event_stop: Event | None = None,
+        on_completed: Callable[[pathlib.Path], None] | None = None,
     ) -> None:
         """Download all items in an album, playlist, or mix.
 
@@ -1584,6 +1585,8 @@ class Download:
             quality_audio (Quality | None, optional): Audio quality. Defaults to None.
             quality_video (QualityVideo | None, optional): Video quality. Defaults to None.
             event_stop (Event | None, optional): Event to stop the download. Defaults to None.
+            on_completed (Callable[[pathlib.Path], None] | None, optional): Called with each item's final path
+                after a new download finishes post-processing. Called from worker threads. Defaults to None.
         """
         # Validate and prepare media collection
         validated_media = self._validate_and_prepare_media(media, media_id, media_type, video_download)
@@ -1620,6 +1623,7 @@ class Download:
             progress_task,
             progress_stdout,
             event_stop,
+            on_completed,
         )
 
         # Create playlist file if requested
@@ -1683,6 +1687,7 @@ class Download:
         progress_task: TaskID,
         progress_stdout: bool,
         event_stop: Event | None = None,
+        on_completed: Callable[[pathlib.Path], None] | None = None,
     ) -> list[pathlib.Path]:
         """Execute downloads for all items in the collection.
 
@@ -1698,6 +1703,8 @@ class Download:
             progress_task (TaskID): Progress task ID.
             progress_stdout (bool): Whether to show progress in stdout.
             event_stop (Event | None, optional): Event to stop the download. Defaults to None.
+            on_completed (Callable[[pathlib.Path], None] | None, optional): Passed to each item download.
+                Defaults to None.
 
         Returns:
             list[pathlib.Path]: List of result directories.
@@ -1730,6 +1737,7 @@ class Download:
                         list_position=count + 1,
                         list_total=list_total,
                         event_stop=event_stop,
+                        on_completed=on_completed,
                     )
                     for count, item_media in enumerate(items)
                 ]

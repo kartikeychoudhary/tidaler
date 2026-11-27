@@ -1,6 +1,6 @@
 # Local ISRC release
 
-Version: **0.1.8+isrc.5**. This is a local fork build, not an upstream release.
+Version: **0.1.8+isrc.6**. This is a local fork build, not an upstream release.
 
 ## Windows CLI
 
@@ -24,11 +24,49 @@ require conversion. Login and settings use Tidaler's normal configuration folder
 With Python 3.12 or 3.13, install the wheel from `dist`:
 
 ```powershell
-py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.5-py3-none-any.whl"
+py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.6-py3-none-any.whl"
 tidaler isrc USSM12209515
 ```
 
 ## Batch integration
+
+### Track IDs without an ISRC and TIDAL links (0.1.8+isrc.6)
+
+`config-json` now advertises `worker_protocol: 3` and
+`worker_features: ["download_without_isrc", "download_url", "download_job_errors"]`. Older clients
+keep working: an ISRC download job behaves exactly as before. A client should check `worker_features`
+(not only the protocol number) before sending the new job shapes.
+
+A download job names its track in one of three ways, always with `folder` (absolute) and optional
+`require_flac`:
+
+```json
+{"id":"a","track_id":205851680,"isrc":"TCAFX2133359","folder":"D:\\songs\\downloads"}
+{"id":"b","track_id":205851680,"folder":"D:\\songs\\downloads"}
+{"id":"c","url":"https://tidal.com/browse/album/205851679","folder":"D:\\songs\\downloads"}
+```
+
+- **`download_without_isrc`**: `isrc` may be absent, empty or `null`. The worker reads the track by its ID
+  in the signed-in session and downloads it like an ISRC job; there is no ISRC check or replacement search.
+  A track that doesn't exist or isn't available is that job's `error` (`TIDAL track not found or not
+  available.`).
+- **`download_url`**: `url` instead of `track_id` (never both). It must be an http(s) link on `tidal.com`
+  or a subdomain to a track, video, album, playlist, mix or artist, parsed exactly like `tidaler dl LINK`
+  (a trailing `/u` or `?u` is removed). The link downloads in the worker's session with no new login.
+  An album, playlist, mix or artist downloads every track it contains, and the `done` event's `files`
+  lists every newly written file (files skipped because they already exist are not listed). A link that
+  can't be found, or whose single track or video fails, ends in `error` with
+  `TIDAL link not found or not available.`; `isrc` is ignored on a link job.
+- **`download_job_errors`**: a problem with one job's own fields fails only that job, with an event
+  `{"id", "status": "error", "tidaler_event": true, "error": <reason>, "files": []}` and no `running`
+  event. Reasons: `Invalid ISRC`, `Invalid TIDAL URL`, `Invalid track ID`, `A track_id or url is required`,
+  `Give either track_id or url, not both`, `Download folder must be an absolute path`,
+  `require_flac must be boolean`. The other jobs still download, and a request whose every job is
+  invalid makes no TIDAL request. Request-level problems still fail the whole request with
+  `reason: invalid_request`, `retry_after: 60`: an unsupported action, a missing or non-list `jobs`,
+  more than 20 jobs, a job without a string `id`, duplicate IDs, or `delay` outside 0–600.
+  Authentication (`auth_required`), rate-limit/forbidden cooldowns and `temporary` failures keep
+  failing the request with their `retry_after` as before.
 
 ### Exact output paths (0.1.8+isrc.5)
 
@@ -71,8 +109,9 @@ One request per line, with a unique string `request_id`:
 {"request_id":"lookup-2","action":"search","jobs":[{"id":"song-1","title":"Song","artist":"Artist"}]}
 ```
 
-The download role accepts `action: "download"`, a `jobs` array in the resolved manifest format below,
-and an optional `delay`. Responses contain `request_id`, `ok`, and `result`; failures contain
+The download role accepts `action: "download"`, a `jobs` array (1–20) in the resolved manifest format below
+or, from `worker_protocol: 3`, by track ID without an ISRC or by TIDAL `url` (see
+[track IDs and links](#track-ids-without-an-isrc-and-tidal-links-018isrc6)), and an optional `delay`. Responses contain `request_id`, `ok`, and `result`; failures contain
 `reason`, `error`, and `retry_after`. Download events contain `request_id` and `event` with each job's
 ID and `running`/`done`/`error` status. EOF closes the worker. Cancelling an active request terminates
 only that worker; the next request recreates it. Older CLI releases retain Sargam's subprocess flow.

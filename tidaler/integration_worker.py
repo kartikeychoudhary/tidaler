@@ -13,13 +13,15 @@ from typing import Any, NoReturn, TextIO, cast
 import requests
 import typer
 from tidalapi.exceptions import AuthenticationError, TidalAPIError
+from tidalapi.media import Track
 
 from tidaler.config import Settings, Tidal
 from tidaler.constants import CTX_TIDAL
 from tidaler.helper.isrc import normalize_isrc
-from tidaler.helper.isrc_batch import resolve_batch, resolved_track
+from tidaler.helper.isrc_batch import resolve_batch, resolved_track, track_by_id
 from tidaler.helper.path import path_config_base, path_file_settings, path_file_token
 from tidaler.helper.search_batch import search_batch
+from tidaler.helper.tidal import parse_tidal_url
 from tidaler.helper.worker_http import RequestGate, WorkerError, WorkerHTTP
 from tidaler.model.cfg import Settings as DownloadSettings
 from tidaler.model.cfg import Token
@@ -31,21 +33,80 @@ def invalid(message: str) -> NoReturn:
 
 
 def validate_job(job: Any, action: str, identities: set[str]) -> None:
-    """Validate one search or resolved-download entry before authentication."""
+    """Validate the parts of one search or download entry that the whole request depends on.
+
+    A job without a usable ID can't be answered by its own event and duplicate IDs would make events
+    ambiguous, so both reject the request. A download job's own fields are checked by `download_job_problem`.
+
+    Args:
+        job (Any): One entry of the request's `jobs` list.
+        action (str): `search` or `download`.
+        identities (set[str]): IDs seen so far in this request; the job's ID is added.
+
+    Raises:
+        ValueError: If the request must be rejected as a whole.
+    """
     if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not job["id"]:
         invalid("Each job needs a string ID")
     if job["id"] in identities:
         invalid("Duplicate job ID")
     identities.add(job["id"])
-    if action == "search":
-        if not isinstance(job.get("title"), str) or not job["title"].strip():
-            invalid("Each search needs a title")
-    else:
-        normalize_isrc(job["isrc"])
-        if int(job["track_id"]) < 1 or not Path(job["folder"]).is_absolute():
-            invalid("Invalid track ID or absolute folder")
-        if not isinstance(job.get("require_flac", False), bool):
-            invalid("require_flac must be boolean")
+    if action == "search" and (not isinstance(job.get("title"), str) or not job["title"].strip()):
+        invalid("Each search needs a title")
+
+
+def job_track_id(job: dict[str, Any]) -> int | None:
+    """Return a download job's positive track ID, or None if it has none or it is malformed.
+
+    Args:
+        job (dict[str, Any]): A download job.
+
+    Returns:
+        int | None: The track ID.
+    """
+    value: Any = job.get("track_id")
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        return None
+    try:
+        track_id: int = int(value)
+    except ValueError:
+        return None
+    return track_id if track_id >= 1 else None
+
+
+def download_job_problem(job: dict[str, Any]) -> str | None:
+    """Check one download job's own fields; a problem fails only that job.
+
+    A job names its track by `track_id` (with an optional `isrc`) or by a TIDAL `url`, never both.
+
+    Args:
+        job (dict[str, Any]): A download job whose ID was already validated.
+
+    Returns:
+        str | None: A short, credential-free reason for the job's error event, or None if it is valid.
+    """
+    url: Any = job.get("url")
+    has_url: bool = url not in (None, "")
+    has_track_id: bool = job.get("track_id") not in (None, "")
+    if has_url and has_track_id:
+        return "Give either track_id or url, not both"
+    if has_url:
+        if not isinstance(url, str) or parse_tidal_url(url) is None:
+            return "Invalid TIDAL URL"
+    elif job_track_id(job) is None:
+        return "Invalid track ID" if has_track_id else "A track_id or url is required"
+    isrc: Any = job.get("isrc")
+    if not has_url and isrc not in (None, ""):
+        try:
+            normalize_isrc(isrc if isinstance(isrc, str) else "")
+        except ValueError:
+            return "Invalid ISRC"
+    folder: Any = job.get("folder")
+    if not isinstance(folder, str) or not folder or not Path(folder).is_absolute():
+        return "Download folder must be an absolute path"
+    if not isinstance(job.get("require_flac", False), bool):
+        return "require_flac must be boolean"
+    return None
 
 
 class Worker:
@@ -118,7 +179,17 @@ class Worker:
         return tidal
 
     def validate(self, request: dict[str, Any]) -> None:
-        """Reject malformed jobs before making any authenticated request."""
+        """Reject malformed requests before making any authenticated request.
+
+        A download job's own fields are checked separately (`download_job_problem`), so one bad job
+        fails alone.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Raises:
+            ValueError: If the request as a whole is malformed.
+        """
         action: Any = request.get("action")
         if action not in ({"isrc", "search"} if self.role == "lookup" else {"download"}):
             invalid("Unsupported operation for this worker role")
@@ -143,8 +214,14 @@ class Worker:
         """Dispatch one request with the existing session and safe per-song download events."""
         self.validate(request)
         self.http.unauthorized = False
-        tidal: Tidal = self.prepare()
         action: str = request["action"]
+        if action == "download":
+            problems: dict[str, str] = {
+                job["id"]: problem for job in request["jobs"] if (problem := download_job_problem(job))
+            }
+            self.download(request, emit, problems)
+            return {}
+        tidal: Tidal = self.prepare()
         quality: str = str(cast(DownloadSettings, tidal.settings.data).quality_audio)
         if action == "isrc":
             return {
@@ -176,15 +253,30 @@ class Worker:
                         self.search_cache.pop(next(iter(self.search_cache)))
                     self.search_cache[key] = (time.time() + 3600, found)
             return {"results": results}
-        self.download(request, emit)
         return {}
 
-    def download(self, request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> None:
-        """Download sequentially; API rejection aborts the batch, leaving remaining jobs retryable."""
-        from tidaler.cli import _download, _prepare_resolved_download
+    def download(
+        self, request: dict[str, Any], emit: Callable[[dict[str, Any]], None], problems: dict[str, str]
+    ) -> None:
+        """Download sequentially; API rejection aborts the batch, leaving remaining jobs retryable.
 
+        Args:
+            request (dict[str, Any]): A validated download request.
+            emit (Callable[[dict[str, Any]], None]): Sends one job event.
+            problems (dict[str, str]): Invalid jobs by ID; each gets its own error event and is skipped.
+
+        Raises:
+            WorkerError: If authentication fails or TIDAL rate-limits or forbids a request.
+        """
+        from tidaler.cli import _prepare_resolved_download
+
+        if len(problems) < len(request["jobs"]):
+            self.prepare()  # A login problem fails the request before any job starts.
         last_start: float = 0
         for job in request["jobs"]:
+            if problem := problems.get(job["id"]):
+                emit({"id": job["id"], "status": "error", "tidaler_event": True, "error": problem, "files": []})
+                continue
             time.sleep(max(0, float(request.get("delay", 0)) - (time.monotonic() - last_start)))
             last_start = time.monotonic()
             emit({"id": job["id"], "status": "running", "stage": "validating", "tidaler_event": True})
@@ -201,38 +293,82 @@ class Worker:
                     }
                 )
                 continue
+            if job.get("url"):
+                # Validated already; the cleaned link goes through `tidaler dl`'s own URL handling.
+                link: str = cast(tuple[Any, str, str], parse_tidal_url(job["url"]))[2]
+                self.download_media(job, emit, link, None)
+                continue
+            track_id: int = cast(int, job_track_id(job))
             try:
-                track = resolved_track(
-                    tidal.session, int(job["track_id"]), job["isrc"], quality, self.base / "isrc-cache.sqlite3"
-                )
-                completed_files: list[str] = []
-                emit({"id": job["id"], "status": "running", "stage": "downloading", "tidaler_event": True})
-                success = _download(
-                    self.ctx,
-                    [f"https://tidal.com/browse/track/{track.id}"],
-                    try_login=False,
-                    resolved=track,
-                    completed_files=completed_files,
-                )
-                self.gate.check()  # Download may catch an HTTP exception internally.
-                emit(
-                    {
-                        "id": job["id"],
-                        "status": "done" if success else "error",
-                        "tidaler_event": True,
-                        "error": "" if success else "Download did not finish",
-                        "files": completed_files,
-                    }
-                )
+                if job.get("isrc"):
+                    track = resolved_track(
+                        tidal.session, track_id, job["isrc"], quality, self.base / "isrc-cache.sqlite3"
+                    )
+                else:
+                    track = track_by_id(tidal.session, track_id)
             except ValueError:
                 emit(
                     {
                         "id": job["id"],
                         "status": "error",
                         "tidaler_event": True,
-                        "error": "Resolved track is no longer available with this ISRC.",
+                        "error": (
+                            "Resolved track is no longer available with this ISRC."
+                            if job.get("isrc")
+                            else "TIDAL track not found or not available."
+                        ),
+                        "files": [],
                     }
                 )
+                continue
+            self.download_media(job, emit, f"https://tidal.com/browse/track/{track.id}", track)
+
+    def download_media(
+        self, job: dict[str, Any], emit: Callable[[dict[str, Any]], None], url: str, track: Track | None
+    ) -> None:
+        """Run the CLI downloader in this session, without another login, and report the job's final files.
+
+        Args:
+            job (dict[str, Any]): The job being downloaded.
+            emit (Callable[[dict[str, Any]], None]): Sends one job event.
+            url (str): The TIDAL link to download.
+            track (Track | None): A verified track to download directly, or None to resolve `url` like
+                `tidaler dl` (albums, playlists, mixes and artists download every track they contain).
+
+        Raises:
+            WorkerError: If TIDAL rate-limited or forbade a request during the download.
+        """
+        from tidaler.cli import _download
+
+        completed_files: list[str] = []
+        failed_urls: list[str] = []
+        emit({"id": job["id"], "status": "running", "stage": "downloading", "tidaler_event": True})
+        try:
+            success: bool = _download(
+                self.ctx,
+                [url],
+                try_login=False,
+                resolved=track,
+                completed_files=completed_files,
+                failed_urls=failed_urls,
+            )
+        except ValueError:
+            success = False
+        self.gate.check()  # Download may catch an HTTP exception internally.
+        error: str = ""
+        if failed_urls:
+            error = "TIDAL link not found or not available."
+        elif not success:
+            error = "Download did not finish"
+        emit(
+            {
+                "id": job["id"],
+                "status": "error" if error else "done",
+                "tidaler_event": True,
+                "error": error,
+                "files": completed_files,
+            }
+        )
 
 
 def serve(role: str, ctx: typer.Context, incoming: TextIO | None = None, outgoing: TextIO | None = None) -> None:

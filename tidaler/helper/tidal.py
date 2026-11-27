@@ -1,4 +1,6 @@
+import re
 from collections.abc import Callable
+from urllib.parse import urlparse
 
 from tidalapi import Album, Mix, Playlist, Session, Track, UserPlaylist, Video
 from tidalapi.artist import Artist, Role
@@ -110,6 +112,35 @@ def url_ending_clean(url: str) -> str:
         str: The cleaned URL.
     """
     return url[:-2] if url.endswith("/u") or url.endswith("?u") else url
+
+
+def parse_tidal_url(url: str) -> tuple[MediaType, str, str] | None:
+    """Validate a TIDAL link with the same parsing `tidaler dl` uses.
+
+    Args:
+        url (str): A link such as ``https://tidal.com/browse/track/123`` or ``https://listen.tidal.com/album/1``.
+
+    Returns:
+        tuple[MediaType, str, str] | None: (media type, media ID, cleaned URL), or None if the link is not an
+            http(s) TIDAL link to a track, video, album, playlist, mix, or artist.
+    """
+    if len(url) > 2000:
+        return None
+    url_clean: str = url_ending_clean(url.strip())
+    parsed = urlparse(url_clean)
+    host: str = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not (host == "tidal.com" or host.endswith(".tidal.com")):
+        return None
+    if url_clean.count("/") < 3:
+        return None
+    media_type: MediaType | bool = get_tidal_media_type(url_clean)
+    if not isinstance(media_type, MediaType):
+        return None
+    media_id: str = get_tidal_media_id(url_clean)
+    numeric: bool = media_type in (MediaType.TRACK, MediaType.VIDEO, MediaType.ALBUM, MediaType.ARTIST)
+    if not re.fullmatch(r"\d+" if numeric else r"[A-Za-z0-9-]+", media_id):
+        return None
+    return media_type, media_id, url_clean
 
 
 def search_results_all(session: Session, needle: str, types_media: SearchTypes = None) -> dict[str, [SearchTypes]]:

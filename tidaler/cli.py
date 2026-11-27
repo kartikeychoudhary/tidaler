@@ -124,6 +124,7 @@ def _handle_album_playlist_mix_artist(
     media: object,
     item_id: str,
     file_template: str,
+    completed_files: list[str] | None = None,
 ) -> bool:
     """Handle downloading albums, playlists, mixes, or artist collections.
 
@@ -135,6 +136,8 @@ def _handle_album_playlist_mix_artist(
         media: The media object to download.
         item_id (str): The ID of the media item.
         file_template (str): The file template for saving the media.
+        completed_files (list[str] | None, optional): Receives the final path of every newly downloaded item.
+            Defaults to None.
 
     Returns:
         bool: False if aborted, True otherwise.
@@ -160,8 +163,59 @@ def _handle_album_playlist_mix_artist(
             download_delay=settings.data.download_delay,
             quality_audio=settings.data.quality_audio,
             quality_video=settings.data.quality_video,
+            # list.append is atomic, so collection worker threads can report into one list.
+            on_completed=(lambda path: completed_files.append(str(path))) if completed_files is not None else None,
         )
 
+    return True
+
+
+def _resolve_url(url: str, settings: Settings) -> tuple[MediaType, str, str, str] | None:
+    """Read a URL's media type, ID, and file template, printing why it can't be downloaded.
+
+    Args:
+        url (str): The URL to read.
+        settings (Settings): Current settings, for the file template.
+
+    Returns:
+        tuple[MediaType, str, str, str] | None: (media type, media ID, cleaned URL, file template), or None.
+    """
+    if "http" not in url:
+        print(f"It seems like you have supplied an invalid URL: {url}")
+        return None
+
+    url_clean: str = url_ending_clean(url)
+
+    media_type = get_tidal_media_type(url_clean)
+    if not isinstance(media_type, MediaType):
+        print(f"Could not determine media type for: {url_clean}")
+        return None
+
+    url_clean_id = get_tidal_media_id(url_clean)
+    if not isinstance(url_clean_id, str):
+        print(f"Could not determine media id for: {url_clean}")
+        return None
+
+    file_template = get_format_template(media_type, settings)
+    if not isinstance(file_template, str):
+        print(f"Could not determine file template for: {url_clean}")
+        return None
+
+    return media_type, url_clean_id, url_clean, file_template
+
+
+def _url_failed(url: str, failed_urls: list[str] | None) -> bool:
+    """Record a URL that could not be downloaded; it never aborts the remaining URLs.
+
+    Args:
+        url (str): The URL as given.
+        failed_urls (list[str] | None): Receives the URL when the caller wants to know.
+
+    Returns:
+        bool: True, so the remaining URLs still download.
+    """
+    if failed_urls is not None:
+        failed_urls.append(url)
     return True
 
 
@@ -172,6 +226,8 @@ def _process_url(
     url: str,
     idx: int,
     urls_pos_last: int,
+    completed_files: list[str] | None = None,
+    failed_urls: list[str] | None = None,
 ) -> bool:
     """Process a single URL or ID for download.
 
@@ -182,46 +238,35 @@ def _process_url(
         url (str): The URL or identifier to process.
         idx (int): The index of the url in the list.
         urls_pos_last (int): The last index in the URLs list.
+        completed_files (list[str] | None, optional): Receives the final path of every newly downloaded item.
+            Defaults to None.
+        failed_urls (list[str] | None, optional): Receives URLs that could not be resolved or whose single
+            track or video failed to download. Defaults to None.
 
     Returns:
         bool: False if aborted, True otherwise.
     """
-    settings = ctx.obj[CTX_TIDAL].settings
-
     if handling_app.event_abort.is_set():
         return False
 
-    if "http" not in url:
-        print(f"It seems like you have supplied an invalid URL: {url}")
-        return True
-
-    url_clean: str = url_ending_clean(url)
-
-    media_type = get_tidal_media_type(url_clean)
-    if not isinstance(media_type, MediaType):
-        print(f"Could not determine media type for: {url_clean}")
-        return True
-
-    url_clean_id = get_tidal_media_id(url_clean)
-    if not isinstance(url_clean_id, str):
-        print(f"Could not determine media id for: {url_clean}")
-        return True
-
-    file_template = get_format_template(media_type, settings)
-    if not isinstance(file_template, str):
-        print(f"Could not determine file template for: {url_clean}")
-        return True
+    resolved_url = _resolve_url(url, ctx.obj[CTX_TIDAL].settings)
+    if resolved_url is None:
+        return _url_failed(url, failed_urls)
+    media_type, url_clean_id, url_clean, file_template = resolved_url
 
     try:
         media = instantiate_media(ctx.obj[CTX_TIDAL].session, media_type, url_clean_id)
     except Exception:
         print(f"Media not found (ID: {url_clean_id}). Maybe it is not available anymore.")
-        return True
+        return _url_failed(url, failed_urls)
 
     if media_type in [MediaType.TRACK, MediaType.VIDEO]:
-        _handle_track_or_video(dl, ctx, url_clean, media, file_template, idx, urls_pos_last)
+        if not _handle_track_or_video(dl, ctx, url_clean, media, file_template, idx, urls_pos_last, completed_files):
+            return _url_failed(url, failed_urls)
     elif media_type in [MediaType.ALBUM, MediaType.PLAYLIST, MediaType.MIX, MediaType.ARTIST]:
-        return _handle_album_playlist_mix_artist(ctx, dl, handling_app, media_type, media, url_clean_id, file_template)
+        return _handle_album_playlist_mix_artist(
+            ctx, dl, handling_app, media_type, media, url_clean_id, file_template, completed_files
+        )
     return True
 
 
@@ -231,6 +276,7 @@ def _download(
     try_login: bool = True,
     resolved: Track | None = None,
     completed_files: list[str] | None = None,
+    failed_urls: list[str] | None = None,
 ) -> bool:
     """Invokes download function and tracks progress.
 
@@ -239,6 +285,9 @@ def _download(
         urls (list[str]): The list of URLs to download.
         try_login (bool, optional): If true, attempts to login to TIDAL. Defaults to True.
         resolved (Track | None): A verified single track, avoiding duplicate metadata requests.
+        completed_files (list[str] | None): Receives the final path of every newly downloaded item.
+        failed_urls (list[str] | None): Receives URLs that were unusable or whose track/video failed;
+            the remaining URLs still download.
 
     Returns:
         bool: True if ran successfully.
@@ -305,7 +354,7 @@ def _download(
                     ):
                         return False
                     continue
-                if _process_url(dl, ctx, handling_app, item, idx, urls_pos_last) is False:
+                if _process_url(dl, ctx, handling_app, item, idx, urls_pos_last, completed_files, failed_urls) is False:
                     return False
         finally:
             progress.refresh()
@@ -533,7 +582,10 @@ def config_json() -> None:
         json.dumps(
             {
                 "protocol": 2,
-                "worker_protocol": 2,
+                # 3: download jobs may omit the ISRC (track_id only) or name a TIDAL url instead of a track_id,
+                # and an invalid job fails alone with its own error event. Clients check worker_features.
+                "worker_protocol": 3,
+                "worker_features": ["download_without_isrc", "download_url", "download_job_errors"],
                 "commands": commands,
                 **{key: getattr(settings.data, key) for key in fields},
             }

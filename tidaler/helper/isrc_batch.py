@@ -195,3 +195,27 @@ def resolved_track(session: Session, track_id: int, code: str, quality: str, pat
     if cache:
         cache.write(code, [track_record(item) for item in matches])
     return matches[0]
+
+
+def track_by_id(session: Session, track_id: int) -> Track:
+    """Read a track straight from its ID, for songs whose ISRC the caller doesn't know.
+
+    Args:
+        session (Session): Authenticated TIDAL session.
+        track_id (int): TIDAL track ID.
+
+    Returns:
+        Track: The playable track.
+
+    Raises:
+        ValueError: If the track doesn't exist or isn't available to this account.
+    """
+    try:
+        track: Track = session.track(str(track_id))
+    except ObjectNotFound:
+        message = "TIDAL track not found"
+        raise ValueError(message) from None
+    if not track.available:
+        message = "TIDAL track is not available"
+        raise ValueError(message)
+    return track
