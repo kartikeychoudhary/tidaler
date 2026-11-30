@@ -253,3 +253,28 @@ def test_wrong_role_never_authenticates(sustained: Any) -> None:
     with pytest.raises(ValueError):
         instance.handle({"action": "download", "jobs": []}, Mock())
     session.load_oauth_session.assert_not_called()
+
+
+def test_names_outside_the_console_code_page_never_fail_a_request(sustained: Any) -> None:
+    """A result or library message with "ł" on a cp1252 console answers normally (it was invalid_request)."""
+    instance, _, _ = sustained
+    raw = io.BytesIO()
+    output = io.TextIOWrapper(raw, encoding="cp1252", newline="\n")
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    source = io.StringIO('{"request_id":"a","action":"search","jobs":[{"id":"s","title":"Song"}]}\n')
+    found = [{"id": 1, "title": "Michał", "artists": ["Kamień"]}]
+
+    def search(*_: Any, **__: Any) -> dict[str, Any]:
+        print("Track 'Michał' is unavailable")  # tidalapi's own message, sent to stderr by the worker
+        return {"s": found}
+
+    with (
+        patch.object(worker, "Worker", return_value=instance),
+        patch.object(worker, "search_batch", side_effect=search),
+        patch.object(worker.sys, "stderr", console),
+    ):
+        worker.serve("lookup", Mock(obj={}), source, output)
+    output.flush()
+    answer = json.loads(raw.getvalue().decode("ascii"))
+    assert answer["ok"] is True, answer
+    assert answer["result"]["results"]["s"][0]["title"] == "Michał"

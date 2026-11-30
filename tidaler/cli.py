@@ -30,6 +30,7 @@ from tidaler.config import HandlingApp, Settings, Tidal
 from tidaler.constants import CTX_TIDAL, FAVORITES, MediaType
 from tidaler.download import Download
 from tidaler.helper.cli import parse_timestamp
+from tidaler.helper.console import utf8_streams
 from tidaler.helper.isrc import normalize_isrc, tracks_by_isrc
 from tidaler.helper.isrc_batch import resolve_batch, resolved_track
 from tidaler.helper.path import get_format_template, path_config_base, path_file_settings
@@ -78,6 +79,7 @@ def callback_app(
         ctx (typer.Context): Typer context object.
         version (bool | None, optional): Version flag. Defaults to None.
     """
+    utf8_streams()  # Track names outside the console code page must not fail a command.
     ctx.obj = {"tidal": None}
 
 

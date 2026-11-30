@@ -1,6 +1,6 @@
 # Local ISRC release
 
-Version: **0.1.8+isrc.6**. This is a local fork build, not an upstream release.
+Version: **0.1.8+isrc.7**. This is a local fork build, not an upstream release.
 
 ## Windows CLI
 
@@ -24,11 +24,18 @@ require conversion. Login and settings use Tidaler's normal configuration folder
 With Python 3.12 or 3.13, install the wheel from `dist`:
 
 ```powershell
-py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.6-py3-none-any.whl"
+py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.7-py3-none-any.whl"
 tidaler isrc USSM12209515
 ```
 
 ## Batch integration
+
+### Any track name on a Windows console (0.1.8+isrc.7)
+
+The worker answers in plain ASCII JSON (`\u` escapes) and every command writes stdout and stderr as UTF-8,
+replacing what can't be written. Before, a piped Windows console (cp1252) raised an encoding error on a
+name such as "Michał" in a result or a library message, and the worker refused the whole request as
+`invalid_request`.
 
 ### Track IDs without an ISRC and TIDAL links (0.1.8+isrc.6)
 

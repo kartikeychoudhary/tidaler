@@ -17,6 +17,7 @@ from tidalapi.media import Track
 
 from tidaler.config import Settings, Tidal
 from tidaler.constants import CTX_TIDAL
+from tidaler.helper.console import utf8_streams
 from tidaler.helper.isrc import normalize_isrc
 from tidaler.helper.isrc_batch import resolve_batch, resolved_track, track_by_id
 from tidaler.helper.path import path_config_base, path_file_settings, path_file_token
@@ -375,10 +376,12 @@ def serve(role: str, ctx: typer.Context, incoming: TextIO | None = None, outgoin
     """Read private stdin requests until EOF, separating protocol stdout from SDK output."""
     source: TextIO = incoming or sys.stdin
     target: TextIO = outgoing or sys.stdout
+    # Library output goes to stderr; a name in it must never fail a request (cp1252 consoles).
+    utf8_streams(sys.stderr)
 
     def send(payload: dict[str, Any]) -> None:
-        """Flush one bounded, credential-free response or event."""
-        target.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        """Flush one bounded, credential-free response or event, in plain ASCII (any console encoding)."""
+        target.write(json.dumps(payload, ensure_ascii=True) + "\n")
         target.flush()
 
     with redirect_stdout(sys.stderr):
