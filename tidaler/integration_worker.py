@@ -20,6 +20,7 @@ from tidaler.constants import CTX_TIDAL
 from tidaler.helper.console import utf8_streams
 from tidaler.helper.isrc import normalize_isrc
 from tidaler.helper.isrc_batch import resolve_batch, resolved_track, track_by_id
+from tidaler.helper.library import KINDS, account_playlists, collection
 from tidaler.helper.path import path_config_base, path_file_settings, path_file_token
 from tidaler.helper.search_batch import search_batch
 from tidaler.helper.tidal import parse_tidal_url
@@ -54,6 +55,22 @@ def validate_job(job: Any, action: str, identities: set[str]) -> None:
     identities.add(job["id"])
     if action == "search" and (not isinstance(job.get("title"), str) or not job["title"].strip()):
         invalid("Each search needs a title")
+
+
+def validate_list_request(request: dict[str, Any]) -> None:
+    """Check a `playlists` request (nothing to check) or an `inspect` one (a known kind, and an id but for favorites).
+
+    Raises:
+        ValueError: If the request must be rejected.
+    """
+    if request.get("action") != "inspect":
+        return
+    kind: Any = request.get("kind")
+    item: Any = request.get("id")
+    if kind not in KINDS:
+        invalid("Inspect a playlist, an album or favorites")
+    if kind != "favorites" and (not isinstance(item, str) or not item.strip() or len(item) > 64):
+        invalid("Inspect needs the playlist's or album's id")
 
 
 def job_track_id(job: dict[str, Any]) -> int | None:
@@ -192,8 +209,11 @@ class Worker:
             ValueError: If the request as a whole is malformed.
         """
         action: Any = request.get("action")
-        if action not in ({"isrc", "search"} if self.role == "lookup" else {"download"}):
+        if action not in ({"isrc", "search", "playlists", "inspect"} if self.role == "lookup" else {"download"}):
             invalid("Unsupported operation for this worker role")
+        if action in {"playlists", "inspect"}:
+            validate_list_request(request)
+            return
         if action == "isrc":
             codes: Any = request.get("codes")
             if not isinstance(codes, list) or not 1 <= len(codes) <= 1000:
@@ -224,6 +244,10 @@ class Worker:
             return {}
         tidal: Tidal = self.prepare()
         quality: str = str(cast(DownloadSettings, tidal.settings.data).quality_audio)
+        if action == "playlists":
+            return {"playlists": account_playlists(tidal.session)}
+        if action == "inspect":
+            return collection(tidal.session, request["kind"], str(request.get("id") or "").strip())
         if action == "isrc":
             return {
                 "matches": resolve_batch(

@@ -1,6 +1,6 @@
 # Local ISRC release
 
-Version: **0.1.8+isrc.7**. This is a local fork build, not an upstream release.
+Version: **0.1.8+isrc.8**. This is a local fork build, not an upstream release.
 
 ## Windows CLI
 
@@ -24,11 +24,22 @@ require conversion. Login and settings use Tidaler's normal configuration folder
 With Python 3.12 or 3.13, install the wheel from `dist`:
 
 ```powershell
-py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.7-py3-none-any.whl"
+py -3.13 -m pip install ".\dist\tidaler-0.1.8+isrc.8-py3-none-any.whl"
 tidaler isrc USSM12209515
 ```
 
 ## Batch integration
+
+### The account's playlists (0.1.8+isrc.8)
+
+`worker_features` adds `account_playlists`: the lookup worker answers two more actions in its signed-in session.
+
+- `{"action":"playlists"}` → `{"playlists":[{id, kind, name, tracks, own, creator, url}]}`: "My Tracks" (the
+  account's favorite tracks, `kind` `favorites`) first, then its own and favorited playlists.
+- `{"action":"inspect","kind":"playlist"|"album"|"favorites","id":"…"}` → `{kind, id, name, artist, cut, tracks}`:
+  each track's public record (`id`, `isrc`, `title`, `artists`, `album`, `url`, `quality_rank`) with `duration`
+  and `available`. Read 100 at a time, at most 10,000 (`cut` says when more were left); videos are left out, and a
+  track without a valid ISRC comes through with `isrc` empty.
 
 ### Any track name on a Windows console (0.1.8+isrc.7)
 

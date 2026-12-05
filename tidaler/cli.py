@@ -587,7 +587,14 @@ def config_json() -> None:
                 # 3: download jobs may omit the ISRC (track_id only) or name a TIDAL url instead of a track_id,
                 # and an invalid job fails alone with its own error event. Clients check worker_features.
                 "worker_protocol": 3,
-                "worker_features": ["download_without_isrc", "download_url", "download_job_errors"],
+                # account_playlists: the lookup worker's `playlists` (the account's own and favorited playlists
+                # and "My Tracks") and `inspect` (the tracks of a playlist, an album or the favorites).
+                "worker_features": [
+                    "download_without_isrc",
+                    "download_url",
+                    "download_job_errors",
+                    "account_playlists",
+                ],
                 "commands": commands,
                 **{key: getattr(settings.data, key) for key in fields},
             }

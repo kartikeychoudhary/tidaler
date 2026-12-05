@@ -307,5 +307,10 @@ def test_config_json_reports_worker_link_capabilities(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["protocol"] == 2
     assert payload["worker_protocol"] == 3
-    assert payload["worker_features"] == ["download_without_isrc", "download_url", "download_job_errors"]
+    assert payload["worker_features"] == [
+        "download_without_isrc",
+        "download_url",
+        "download_job_errors",
+        "account_playlists",
+    ]
     assert "worker" in payload["commands"]
